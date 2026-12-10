@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
 import fsp from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -143,11 +144,16 @@ const YAM_REGISTRY_URL = 'https://registry.npmjs.org/yam-flow/latest';
 const NPM_REGISTRY = 'https://registry.npmjs.org/';
 const SCRAPLING_PYPI_URL = 'https://pypi.org/pypi/scrapling/json';
 const SCRAPLING_PYPI_INDEX = 'https://pypi.org/simple';
-const INSANE_MARKETPLACE = 'gptaku-codex';
-const INSANE_PLUGIN_ID = 'insane-search-codex@gptaku-codex';
-const INSANE_MARKETPLACE_SOURCE = 'https://github.com/fivetaku/gptaku-plugins-codex.git';
-const INSANE_MANIFEST_ROOT = 'https://raw.githubusercontent.com/fivetaku/gptaku-plugins-codex';
-const INSANE_MANIFEST_PATH = 'plugins/insane-search-codex/.codex-plugin/plugin.json';
+const INSANE_MARKETPLACE = 'gptaku-plugins';
+const INSANE_PLUGIN_NAME = 'insane-search';
+const INSANE_PLUGIN_ID = `${INSANE_PLUGIN_NAME}@${INSANE_MARKETPLACE}`;
+const INSANE_MARKETPLACE_SOURCE = 'https://github.com/fivetaku/gptaku_plugins.git';
+const INSANE_CATALOG_ROOT = 'https://raw.githubusercontent.com/fivetaku/gptaku_plugins';
+const INSANE_CATALOG_PATH = '.agents/plugins/marketplace.json';
+const INSANE_PLUGIN_SOURCE = 'https://github.com/fivetaku/insane-search.git';
+const INSANE_PLUGIN_ROOT = 'https://raw.githubusercontent.com/fivetaku/insane-search';
+const INSANE_PLUGIN_MANIFEST = '.claude-plugin/plugin.json';
+const CODEX_MARKETPLACE_MARKER = '.codex-marketplace-install.json';
 const UPDATE_ORDER: ExternalUpdateComponent[] = ['scrapling', 'insane-search', 'yam'];
 
 export async function checkExternalUpdates(
@@ -175,6 +181,138 @@ export async function checkExternalUpdates(
         ? 'review the component versions, then explicitly run `yam update apply --component <name>` or `yam update apply --all`'
         : 'no update action is needed'
   };
+}
+
+type HistoryAttempt = Pick<ExternalComponentReceipt, 'generated_at' | 'outcome' | 'installed_version'> & {
+  receipt_file: string;
+};
+
+type VersionObservation = {
+  observed_version: string | null;
+  observation_status: 'observed' | 'not_installed' | 'unavailable';
+};
+
+export async function readExternalUpdateHistory(
+  currentYamVersion: string,
+  dependencies: ExternalUpdateDependencies = {}
+) {
+  const deps = await resolveDependencies(dependencies);
+  const [history, scrapling, insaneSearch] = await Promise.all([
+    readUpdateReceipts(deps.paths.receiptDir),
+    observeVersion(async () => {
+      const result = await deps.run(deps.paths.scraplingBin, ['--version'], { env: deps.env, timeout: 30000 });
+      if (!result.ok) throw new Error('Scrapling version is unavailable');
+      return requireStableVersion(extractVersion(result.stdout), 'installed Scrapling version');
+    }),
+    observeVersion(async () => {
+      const result = await deps.run('codex', ['plugin', 'list', '--json', '--marketplace', INSANE_MARKETPLACE], {
+        env: deps.env, timeout: 30000
+      });
+      if (!result.ok) throw new Error('Codex plugin inventory is unavailable');
+      return readInstalledInsaneVersion(parseJsonOutput(result.stdout, 'codex plugin list'));
+    })
+  ]);
+  const observations: Record<ExternalUpdateComponent, VersionObservation> = {
+    yam: { observed_version: currentYamVersion, observation_status: 'observed' },
+    scrapling,
+    'insane-search': insaneSearch
+  };
+  return {
+    schema: 'yam.external-update-history.v1',
+    generated_at: deps.now().toISOString(),
+    receipt_status: history.status,
+    skipped_receipts: history.skipped,
+    components: EXTERNAL_UPDATE_COMPONENTS.map((component) => ({
+      component,
+      ...observations[component],
+      latest_attempt: history.latest.get(component) ?? null,
+      last_confirmed_install: history.installs.get(component)?.attempt ?? null,
+      rollback_target: history.installs.get(component)?.rollbackTarget ?? null
+    })),
+    truth_status: history.status === 'unavailable' || history.skipped > 0 ||
+      Object.values(observations).some((item) => item.observation_status === 'unavailable')
+      ? 'partial' : 'verified'
+  };
+}
+
+async function observeVersion(probe: () => Promise<string>): Promise<VersionObservation> {
+  try {
+    const version = await probe();
+    return { observed_version: version || null, observation_status: version ? 'observed' : 'not_installed' };
+  } catch {
+    return { observed_version: null, observation_status: 'unavailable' };
+  }
+}
+
+async function readUpdateReceipts(directory: string) {
+  const latest = new Map<ExternalUpdateComponent, HistoryAttempt>();
+  const installs = new Map<ExternalUpdateComponent, { attempt: HistoryAttempt; rollbackTarget: string | null }>();
+  let skipped = 0;
+  let files;
+  try {
+    files = await fsp.readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    const status = (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'unavailable';
+    return { latest, installs, skipped, status };
+  }
+  // Receipt names start with UTC timestamps. The suffix breaks ties deterministically.
+  files.sort((a, b) => a.name < b.name ? 1 : a.name > b.name ? -1 : 0);
+  for (const file of files) {
+    const name = /^\d{8}t\d{9}z-(yam|scrapling|insane-search)-[a-f0-9]{8}\.json$/.exec(file.name);
+    if (!name) continue;
+    const component = name[1] as ExternalUpdateComponent;
+    try {
+      if (!file.isFile()) throw new Error('not a regular receipt file');
+      const receipt = await readHistoryReceipt(path.join(directory, file.name));
+      if (receipt?.schema !== 'yam.external-update-receipt.v1' || receipt.component !== component
+        || typeof receipt.generated_at !== 'string' || receipt.persistence === 'failed'
+        || new Date(receipt.generated_at).toISOString() !== receipt.generated_at
+        || !['updated', 'up_to_date', 'failed', 'manual_plugin_update_required'].includes(receipt.outcome)) {
+        throw new Error('invalid receipt');
+      }
+      const installedVersion = receipt.installed_version === '' ? '' :
+        requireStableVersion(receipt.installed_version, 'receipt installed version');
+      if (receipt.outcome === 'updated' && (receipt.truth_status !== 'verified' || !installedVersion
+        || installedVersion !== receipt.requested_version)) {
+        throw new Error('update receipt does not confirm the installed version');
+      }
+      const attempt: HistoryAttempt = {
+        generated_at: receipt.generated_at,
+        outcome: receipt.outcome,
+        installed_version: installedVersion,
+        receipt_file: file.name
+      };
+      if (receipt.generated_at > (latest.get(component)?.generated_at ?? '')) latest.set(component, attempt);
+      if (receipt.outcome === 'updated' && receipt.generated_at > (installs.get(component)?.attempt.generated_at ?? '')) {
+        const target = receipt.rollback_hint?.previous_target;
+        const rollbackTarget = typeof target === 'string' && target && !/[\u0000-\u001f\u007f-\u009f]/u.test(target)
+          ? redactSensitiveText(target) : null;
+        installs.set(component, { attempt, rollbackTarget });
+      }
+    } catch {
+      skipped += 1;
+    }
+  }
+  return { latest, installs, skipped, status: 'read' as const };
+}
+
+async function readHistoryReceipt(file: string): Promise<ExternalComponentReceipt> {
+  const handle = await fsp.open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error('invalid receipt file');
+    const buffer = Buffer.alloc(stat.size + 1);
+    let total = 0;
+    while (total < buffer.length) {
+      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, null);
+      if (!bytesRead) break;
+      total += bytesRead;
+    }
+    if (total !== stat.size) throw new Error('receipt size changed while reading');
+    return JSON.parse(buffer.subarray(0, total).toString('utf8'));
+  } finally {
+    await handle.close();
+  }
 }
 
 export async function applyExternalUpdates(
@@ -525,26 +663,22 @@ async function checkInsaneSearch(deps: ResolvedDependencies): Promise<ExternalCo
     if (!/^[0-9a-f]{40}$/i.test(remoteRevision)) {
       throw new Error('official Insane Search source did not return a pinned 40-character Git revision');
     }
-    const manifestUrl = `${INSANE_MANIFEST_ROOT}/${remoteRevision}/${INSANE_MANIFEST_PATH}`;
-    const [manifest, pluginList, marketplaceList] = await Promise.all([
-      deps.fetchJson(manifestUrl),
+    const catalogUrl = `${INSANE_CATALOG_ROOT}/${remoteRevision}/${INSANE_CATALOG_PATH}`;
+    const [catalog, pluginList, marketplaceList] = await Promise.all([
+      deps.fetchJson(catalogUrl),
       deps.run('codex', ['plugin', 'list', '--json', '--marketplace', INSANE_MARKETPLACE], { env: deps.env, timeout: 30000 }),
       deps.run('codex', ['plugin', 'marketplace', 'list', '--json'], { env: deps.env, timeout: 30000 })
     ]);
     if (!pluginList.ok) throw new Error(`codex plugin list failed: ${commandNote(pluginList)}`);
     if (!marketplaceList.ok) throw new Error(`codex plugin marketplace list failed: ${commandNote(marketplaceList)}`);
-    const latest = requireStableVersion(manifest?.version, 'Insane Search manifest version');
-    const parsedPlugins = parseJsonOutput(pluginList.stdout, 'codex plugin list');
-    const installedEntry = arrayValue(parsedPlugins?.installed).find((item) => item?.pluginId === INSANE_PLUGIN_ID);
-    const installed = installedEntry?.version
-      ? requireStableVersion(installedEntry.version, 'installed Insane Search version')
-      : '';
+    const installed = readInstalledInsaneVersion(parseJsonOutput(pluginList.stdout, 'codex plugin list'));
+    const plugin = await resolveInsanePlugin(catalog, deps);
+    const latest = plugin.version;
 
-    let localRevision = '';
     const parsedMarketplaces = parseJsonOutput(marketplaceList.stdout, 'codex plugin marketplace list');
     const marketplaceEntry = arrayValue(parsedMarketplaces?.marketplaces).find((item) => item?.name === INSANE_MARKETPLACE);
     if (!marketplaceEntry) {
-      throw new Error(`required Codex marketplace is not configured: ${INSANE_MARKETPLACE}`);
+      throw new Error(`required Codex marketplace is not configured: ${INSANE_MARKETPLACE}; add ${INSANE_MARKETPLACE_SOURCE} with the official Codex CLI`);
     }
     const configuredSource = String(marketplaceEntry?.marketplaceSource?.source || '');
     if (
@@ -564,10 +698,7 @@ async function checkInsaneSearch(deps: ResolvedDependencies): Promise<ExternalCo
     if (!localRevisionResult.ok) {
       throw new Error(`could not read local ${INSANE_MARKETPLACE} revision: ${commandNote(localRevisionResult)}`);
     }
-    localRevision = localRevisionResult.stdout.trim();
-    if (!/^[0-9a-f]{40}$/i.test(localRevision)) {
-      throw new Error(`local ${INSANE_MARKETPLACE} revision is not a 40-character Git revision`);
-    }
+    const localRevision = requireGitRevision(localRevisionResult.stdout, `local ${INSANE_MARKETPLACE} revision`);
     const base = installed
       ? componentCheck('insane-search', installed, latest, `git:${INSANE_MARKETPLACE_SOURCE}`)
       : {
@@ -583,23 +714,71 @@ async function checkInsaneSearch(deps: ResolvedDependencies): Promise<ExternalCo
       source_revision: {
         local: localRevision,
         remote: remoteRevision,
-        drift: Boolean(localRevision && remoteRevision && localRevision !== remoteRevision),
+        drift: localRevision !== remoteRevision,
         note: installed && compareVersions(installed, latest) === 0
           ? 'marketplace revision drift alone is not treated as an Insane Search update'
-          : 'plugin update availability is based on the official plugin manifest version'
+          : 'plugin update availability is based on the manifest at the official marketplace tag'
       },
       source_receipt: {
-        canonical_url: manifestUrl,
+        canonical_url: catalogUrl,
         retrieved_at: deps.now().toISOString(),
-        access_path: 'Git-pinned raw marketplace manifest',
+        access_path: 'Git-pinned marketplace catalog, exact plugin tag and commit-pinned plugin manifest',
         version: latest,
         revision: remoteRevision,
-        integrity: [`git_commit:${remoteRevision.toLowerCase()}`]
+        integrity: [`git_commit:${remoteRevision.toLowerCase()}`, `plugin_tag:${plugin.ref}`, `plugin_git_commit:${plugin.revision}`]
       }
     };
   } catch (error) {
     return failedCheck('insane-search', '', `git:${INSANE_MARKETPLACE_SOURCE}`, error);
   }
+}
+
+function readInsaneCatalogRef(catalog: JsonRecord) {
+  const matches = arrayValue(catalog?.plugins).filter((item) => item?.name === INSANE_PLUGIN_NAME);
+  const source = matches[0]?.source;
+  if (catalog?.name !== INSANE_MARKETPLACE || matches.length !== 1
+    || source?.source !== 'url' || source?.url !== INSANE_PLUGIN_SOURCE) {
+    throw new Error('Insane Search catalog must contain exactly one entry from the official plugin repository');
+  }
+  const ref = source.ref;
+  if (typeof ref !== 'string' || !/^v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(ref)) {
+    throw new Error('Insane Search catalog must pin a stable version tag');
+  }
+  return ref;
+}
+
+async function resolveInsanePlugin(catalog: JsonRecord, deps: ResolvedDependencies) {
+  const ref = readInsaneCatalogRef(catalog);
+  const tag = `refs/tags/${ref}`;
+  const peeledTag = `${tag}^{}`;
+  const result = await deps.run('git', [
+    'ls-remote', '--exit-code', INSANE_PLUGIN_SOURCE, tag, peeledTag, `refs/heads/${ref}`
+  ], { env: deps.env, timeout: 30000 });
+  if (!result.ok) throw new Error(`could not resolve official Insane Search plugin tag: ${commandNote(result)}`);
+  const refs = new Map<string, string>();
+  for (const row of result.stdout.trim().split('\n')) {
+    const [sha, name, extra] = row.trimEnd().split('\t');
+    if (extra !== undefined || (name !== tag && name !== peeledTag) || refs.has(name)) {
+      throw new Error('official Insane Search plugin tag resolution is ambiguous or malformed');
+    }
+    refs.set(name, requireGitRevision(sha, 'Insane Search plugin tag object'));
+  }
+  const tagObject = refs.get(tag);
+  if (!tagObject) throw new Error('official Insane Search plugin tag was not returned');
+  const revision = refs.get(peeledTag) ?? tagObject;
+  const manifest = await deps.fetchJson(`${INSANE_PLUGIN_ROOT}/${revision}/${INSANE_PLUGIN_MANIFEST}`);
+  const version = requireStableVersion(manifest?.version, 'Insane Search plugin manifest version');
+  if (manifest?.name !== INSANE_PLUGIN_NAME || ref !== `v${version}`) {
+    throw new Error('Insane Search plugin manifest identity or version does not match the pinned tag');
+  }
+  return { ref, revision, version };
+}
+
+function readInstalledInsaneVersion(parsed: JsonRecord) {
+  if (!Array.isArray(parsed?.installed)) throw new Error('Codex plugin list has no installed inventory');
+  const matches = parsed.installed.filter((item) => item?.pluginId === INSANE_PLUGIN_ID);
+  if (matches.length > 1) throw new Error('Codex plugin list contains duplicate Insane Search entries');
+  return matches.length ? requireStableVersion(matches[0].version, 'installed Insane Search version') : '';
 }
 
 function componentCheck(
@@ -1104,7 +1283,7 @@ async function applyInsaneSearch(deps: ResolvedDependencies) {
     }), deps);
   }
 
-  let observation = await installedInsaneVersion(deps, checks, 'plugin_list_after_marketplace_upgrade');
+  let observation = await installedInsaneVersion(check, deps, checks, 'plugin_list_after_marketplace_upgrade');
   if (!observation.ok) {
     return persistReceipt(baseReceipt(check, 'failed', checks, insaneRollback(check.installed_version), {
       installed_version: check.installed_version,
@@ -1113,7 +1292,7 @@ async function applyInsaneSearch(deps: ResolvedDependencies) {
     }), deps);
   }
   let installedAfter = observation.version;
-  if (installedAfter !== check.latest_version) {
+  if (!installedAfter || compareVersions(installedAfter, check.latest_version) < 0) {
     const add = await deps.run('codex', ['plugin', 'add', INSANE_PLUGIN_ID, '--json'], {
       env: deps.env,
       timeout: 180000
@@ -1126,7 +1305,7 @@ async function applyInsaneSearch(deps: ResolvedDependencies) {
         error: `Codex did not support a safe in-place plugin update: ${commandNote(add)}`
       }), deps);
     }
-    observation = await installedInsaneVersion(deps, checks, 'plugin_list_after_add');
+    observation = await installedInsaneVersion(check, deps, checks, 'plugin_list_after_add');
     if (!observation.ok) {
       return persistReceipt(baseReceipt(check, 'manual_plugin_update_required', checks, insaneRollback(check.installed_version), {
         installed_version: check.installed_version,
@@ -1212,6 +1391,11 @@ async function verifyUpgradedInsaneSource(
       localRevisionResult.stdout.trim(),
       'post-upgrade Insane Search marketplace revision'
     );
+    if (actualRevision !== expectedRevision) {
+      throw new Error(
+        `Insane Search source changed between check and upgrade: checked ${expectedRevision}, observed ${actualRevision}; rerun the read-only check before retrying`
+      );
+    }
     const statusResult = await deps.run('git', [
       '-C',
       marketplaceRoot,
@@ -1223,58 +1407,54 @@ async function verifyUpgradedInsaneSource(
     if (!statusResult.ok) {
       throw new Error(`post-upgrade marketplace cleanliness could not be observed: ${commandNote(statusResult)}`);
     }
-    if (statusResult.stdout.trim()) {
+    const status = statusResult.stdout.trimEnd();
+    if (status === `?? ${CODEX_MARKETPLACE_MARKER}`) {
+      const markerPath = path.join(marketplaceRoot, CODEX_MARKETPLACE_MARKER);
+      const stat = await fsp.lstat(markerPath);
+      if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error('invalid Codex marketplace install marker');
+      const marker = parseJsonOutput(await fsp.readFile(markerPath, 'utf8'), 'Codex marketplace install marker');
+      if (marker?.source_type !== 'git' || marker?.source !== INSANE_MARKETPLACE_SOURCE || marker?.revision !== actualRevision) {
+        throw new Error('Codex marketplace install marker does not match the checked source and revision');
+      }
+    } else if (status) {
       throw new Error('post-upgrade Insane Search marketplace working tree is dirty; refusing to bind plugin install to a clean commit receipt');
     }
-    const trackedManifest = await deps.run('git', [
+    const trackedCatalog = await deps.run('git', [
       '-C',
       marketplaceRoot,
       'ls-files',
       '--error-unmatch',
       '--',
-      INSANE_MANIFEST_PATH
+      INSANE_CATALOG_PATH
     ], { env: deps.env, timeout: 30000 });
-    if (!trackedManifest.ok) {
-      throw new Error(`local Insane Search manifest is not tracked at the checked commit: ${commandNote(trackedManifest)}`);
+    if (!trackedCatalog.ok) {
+      throw new Error(`local Insane Search marketplace catalog is not tracked at the checked commit: ${commandNote(trackedCatalog)}`);
     }
-    const localManifestPath = path.join(marketplaceRoot, INSANE_MANIFEST_PATH);
-    assertChildPath(marketplaceRoot, localManifestPath, 'local Insane Search manifest');
-    const localManifestStat = await fsp.lstat(localManifestPath);
-    if (!localManifestStat.isFile() || localManifestStat.isSymbolicLink() || localManifestStat.size > 1024 * 1024) {
-      throw new Error('local Insane Search manifest must be a regular tracked file no larger than 1 MiB');
+    const localCatalogPath = path.join(marketplaceRoot, INSANE_CATALOG_PATH);
+    assertChildPath(marketplaceRoot, localCatalogPath, 'local Insane Search marketplace catalog');
+    const localCatalogStat = await fsp.lstat(localCatalogPath);
+    if (!localCatalogStat.isFile() || localCatalogStat.isSymbolicLink() || localCatalogStat.size > 1024 * 1024) {
+      throw new Error('local Insane Search marketplace catalog must be a regular tracked file no larger than 1 MiB');
     }
-    const localManifestBytes = await fsp.readFile(localManifestPath, 'utf8');
-    const committedManifest = await deps.run('git', [
+    const localCatalogBytes = await fsp.readFile(localCatalogPath, 'utf8');
+    const committedCatalog = await deps.run('git', [
       '-C',
       marketplaceRoot,
       'show',
-      `${actualRevision}:${INSANE_MANIFEST_PATH}`
+      `${actualRevision}:${INSANE_CATALOG_PATH}`
     ], { env: deps.env, timeout: 30000 });
-    if (!committedManifest.ok) {
-      throw new Error(`checked Insane Search manifest bytes could not be read from Git: ${commandNote(committedManifest)}`);
+    if (!committedCatalog.ok) {
+      throw new Error(`checked Insane Search marketplace catalog bytes could not be read from Git: ${commandNote(committedCatalog)}`);
     }
-    if (localManifestBytes !== committedManifest.stdout) {
-      throw new Error('local Insane Search manifest bytes do not match the checked Git commit');
+    if (localCatalogBytes !== committedCatalog.stdout) {
+      throw new Error('local Insane Search marketplace catalog bytes do not match the checked Git commit');
     }
-    const localManifest = parseJsonOutput(localManifestBytes, 'local Insane Search manifest');
-    const localVersion = requireStableVersion(localManifest?.version, 'local Insane Search manifest version');
-    const manifestUrl = `${INSANE_MANIFEST_ROOT}/${actualRevision}/${INSANE_MANIFEST_PATH}`;
-    const manifest = await deps.fetchJson(manifestUrl);
-    const actualVersion = requireStableVersion(manifest?.version, 'post-upgrade Insane Search manifest version');
-    if (actualRevision !== expectedRevision) {
-      throw new Error(
-        `Insane Search source changed between check and upgrade: checked ${expectedRevision}, observed ${actualRevision}; rerun the read-only check before retrying`
-      );
-    }
-    if (actualVersion !== check.latest_version) {
-      throw new Error(
-        `post-upgrade Insane Search manifest version ${actualVersion} does not match checked ${check.latest_version}`
-      );
-    }
-    if (localVersion !== actualVersion) {
-      throw new Error(
-        `local Insane Search manifest version ${localVersion} does not match pinned source version ${actualVersion}`
-      );
+    const catalog = parseJsonOutput(localCatalogBytes, 'local Insane Search marketplace catalog');
+    const plugin = await resolveInsanePlugin(catalog, deps);
+    const integrity = check.source_receipt?.integrity ?? [];
+    if (plugin.version !== check.latest_version || !integrity.includes(`plugin_tag:${plugin.ref}`)
+      || !integrity.includes(`plugin_git_commit:${plugin.revision}`)) {
+      throw new Error('Insane Search plugin tag or commit changed since the check; rerun the read-only check before retrying');
     }
     return {
       ok: true,
@@ -1282,7 +1462,7 @@ async function verifyUpgradedInsaneSource(
       check: {
         id,
         status: 'passed' as const,
-        note: `clean tracked marketplace remained pinned to ${actualRevision} with local and remote manifest version ${actualVersion}`
+        note: `tracked marketplace ${actualRevision} resolves ${plugin.ref} to checked plugin commit ${plugin.revision}`
       }
     };
   } catch (error) {
@@ -1296,11 +1476,12 @@ async function verifyUpgradedInsaneSource(
 }
 
 async function installedInsaneVersion(
+  check: ExternalComponentCheck,
   deps: ResolvedDependencies,
   checks: ExternalComponentReceipt['checks'],
   id: string
 ) {
-  const result = await deps.run('codex', ['plugin', 'list', '--json', '--marketplace', INSANE_MARKETPLACE], { env: deps.env, timeout: 30000 });
+  const result = await deps.run('codex', ['plugin', 'list', '--json', '--marketplace', INSANE_MARKETPLACE, '--available'], { env: deps.env, timeout: 30000 });
   checks.push(commandCheck(id, result));
   if (!result.ok) {
     return {
@@ -1311,10 +1492,16 @@ async function installedInsaneVersion(
   }
   try {
     const parsed = parseJsonOutput(result.stdout, 'codex plugin list');
-    const entry = arrayValue(parsed?.installed).find((item) => item?.pluginId === INSANE_PLUGIN_ID);
+    const version = readInstalledInsaneVersion(parsed);
+    const matching = [...parsed.installed, ...arrayValue(parsed.available)].filter((item) => item?.pluginId === INSANE_PLUGIN_ID);
+    const source = matching[0]?.source;
+    if (matching.length !== 1 || source?.source !== 'git' || source?.url !== INSANE_PLUGIN_SOURCE
+      || source?.ref !== `v${check.latest_version}`) {
+      throw new Error('Codex plugin inventory does not resolve to the checked Insane Search tag and source');
+    }
     return {
       ok: true,
-      version: entry?.version ? requireStableVersion(entry.version, 'installed Insane Search version') : '',
+      version,
       error: ''
     };
   } catch (error) {
