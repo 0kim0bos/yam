@@ -2,6 +2,21 @@
 
 All notable changes to yam-flow are documented here.
 
+## 2.8.14
+
+### Added
+
+- Show which checks `yam doctor` ran and which are outside its scope in both text and JSON.
+- Add read-only `yam update history` to show observed versions, recent attempts, confirmed installations, and recorded rollback targets. Failed attempts and no-ops preserve visibility of earlier successful installations.
+
+### Changed
+
+- Move Insane Search updates to the official `gptaku-plugins` catalog. Verify the catalog commit, plugin tag, and plugin manifest, and recheck the source before and after installation.
+
+### Verification
+
+- Confirmed Insane Search 0.19.1 and Scrapling 0.5.3 in the local environment. Isolated Scrapling checks exercised extraction and rollback. Scrapling remains separately installed.
+
 ## 2.8.13
 
 ### Fixed

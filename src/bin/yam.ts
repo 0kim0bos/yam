@@ -60,7 +60,8 @@ import {
 import {
   EXTERNAL_UPDATE_COMPONENTS,
   applyExternalUpdates,
-  checkExternalUpdates
+  checkExternalUpdates,
+  readExternalUpdateHistory
 } from '../lib/external-updates.js';
 import type { ExternalUpdateComponent } from '../lib/external-updates.js';
 import {
@@ -246,6 +247,7 @@ Usage:
   yam mission gate [--expected-thread id] [--receipt file] [--json]
   yam verification closure <create|verify> [options]
   yam update check [--json]
+  yam update history [--json]
   yam update apply --component yam|scrapling|insane-search [--json]
   yam update apply --all [--json]
   yam benchmark report [--baseline n] [--current n] [--unit ms] [--target lower|higher] [--json]
@@ -639,27 +641,38 @@ async function doctor(args = []) {
       console.log(`Preserved unproven legacy/retired/mirror entries: ${report.preservedUnprovenSkillEntries.length}`);
     }
     console.log(`yam-lite hook: ${report.yamLiteHook} (optional)`);
-    return;
+  } else {
+    console.log('yam doctor: issues');
+    for (const issue of report.issues) console.log(`- ${issue}`);
+    if (report.preservedUnprovenSkillEntries.length) {
+      console.log('');
+      console.log('Preserved unproven skill entries:');
+      for (const entry of report.preservedUnprovenSkillEntries) console.log(`- ${entry}`);
+    }
+    if (report.nextActions.length) {
+      console.log('');
+      console.log('Next actions:');
+      for (const action of report.nextActions) console.log(`- ${action}`);
+    }
+    process.exitCode = 1;
   }
 
-  console.log('yam doctor: issues');
-  for (const issue of report.issues) console.log(`- ${issue}`);
-  if (report.preservedUnprovenSkillEntries.length) {
-    console.log('');
-    console.log('Preserved unproven skill entries:');
-    for (const entry of report.preservedUnprovenSkillEntries) console.log(`- ${entry}`);
-  }
-  if (report.nextActions.length) {
-    console.log('');
-    console.log('Next actions:');
-    for (const action of report.nextActions) console.log(`- ${action}`);
-  }
-  process.exitCode = 1;
+  console.log('Checks run');
+  for (const check of report.scope.checked) console.log(`- ${check}`);
+  console.log('Checks outside this report');
+  for (const check of report.scope.notChecked) console.log(`- ${check}`);
 }
 
 async function buildDoctorReport() {
   const issues = [];
   const preservedUnprovenSkillEntries = [];
+  const checked = [
+    'source skill and truth matrix files',
+    'local hook and stale automation paths',
+    CODEX_MIRROR === DEST
+      ? 'legacy and retired skill paths in the shared Codex mirror and install destination'
+      : 'legacy and retired skill paths in the install destination'
+  ];
   for (const skill of SKILLS) {
     if (!await exists(path.join(ROOT, 'skills', skill, 'SKILL.md'))) issues.push(`missing source skill: ${skill}`);
   }
@@ -678,6 +691,7 @@ async function buildDoctorReport() {
     }
   }
   if (CODEX_MIRROR !== DEST) {
+    checked.push('active, legacy, and retired skill paths in the separate Codex mirror');
     const mirrorSkillNames = [...new Set([...SKILLS, ...LEGACY_SKILLS, ...RETIRED_SKILLS])];
     for (const skill of mirrorSkillNames) {
       if (!await exists(path.join(CODEX_MIRROR, skill, 'SKILL.md'))) continue;
@@ -697,7 +711,16 @@ async function buildDoctorReport() {
     preservedUnprovenSkillEntries,
     nextActions: nextActionDetails.map((action) => action.next_action),
     nextActionDetails,
-    yamLiteHook: hookConfigHasYamLite(globalHook) ? 'enabled' : 'disabled'
+    yamLiteHook: hookConfigHasYamLite(globalHook) ? 'enabled' : 'disabled',
+    scope: {
+      checked: [...checked, 'package structure and metadata via yam verify', 'yam-lite hook configuration lookup'],
+      notChecked: [
+        'installed skill ownership and integrity (yam status)',
+        'live skill, hook, or automation execution',
+        'external update sources and availability (yam update check)',
+        'security audit'
+      ]
+    }
   };
 }
 
@@ -4503,11 +4526,34 @@ async function mission(args = []) {
 async function updateCommand(args: string[] = []) {
   const subcommand = args[0] || 'help';
   if (subcommand === 'help' || subcommand === '--help' || subcommand === '-h') return updateUsage();
-  if (subcommand === 'check') {
+  if (subcommand === 'check' || subcommand === 'history') {
     const rest = args.slice(1);
     const invalid = rest.filter((arg) => arg !== '--json');
     if (invalid.length || rest.filter((arg) => arg === '--json').length > 1) {
-      throw new Error(`invalid update check option: ${invalid[0] || '--json repeated'}`);
+      throw new Error(`invalid update ${subcommand} option: ${invalid[0] || '--json repeated'}`);
+    }
+    if (subcommand === 'history') {
+      const report = await readExternalUpdateHistory(VERSION);
+      if (rest.includes('--json')) {
+        console.log(JSON.stringify(report, null, 2));
+      } else {
+        console.log('External update history');
+        for (const item of report.components) {
+          console.log(`- ${item.component}: ${item.observed_version ?? item.observation_status}`);
+          const latest = item.latest_attempt;
+          const install = item.last_confirmed_install;
+          console.log(`  Latest recorded attempt: ${latest ? `${latest.outcome} (${latest.generated_at})` : 'none'}`);
+          console.log(`  Last confirmed install: ${install ? `${install.installed_version} (${install.generated_at})` : 'none'}`);
+          console.log(`  Recorded rollback target: ${item.rollback_target ?? 'none'}`);
+          if (install && item.observed_version && item.observed_version !== install.installed_version) {
+            console.log('  The observed version differs from the last confirmed install.');
+          }
+        }
+        if (report.receipt_status === 'unavailable') console.log('Update receipts could not be read.');
+        if (report.skipped_receipts) console.log(`Skipped unreadable or invalid receipts: ${report.skipped_receipts}`);
+      }
+      if (report.truth_status === 'partial') process.exitCode = 1;
+      return;
     }
     const report = await checkExternalUpdates(VERSION);
     printJsonOrHuman(report, rest.includes('--json'), 'External update check');
@@ -4566,11 +4612,12 @@ function updateUsage() {
 
 Usage:
   yam update check [--json]
+  yam update history [--json]
   yam update apply --component yam|scrapling|insane-search [--json]
   yam update apply --all [--json]
 
 Safety:
-  check is read-only. apply requires an explicit component or --all.
+  check and history are read-only. apply requires an explicit component or --all.
   --all updates Scrapling and Insane Search before yam, then stops at the first failed/manual component.
   Insane Search is updated only through the official Codex CLI; plugin caches are never edited directly.
   Every apply attempt records component checks, outcome, side effects, and rollback guidance.

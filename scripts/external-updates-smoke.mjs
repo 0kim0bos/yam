@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   rmSync,
   symlinkSync,
@@ -19,6 +20,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import {
   applyExternalUpdates,
   checkExternalUpdates,
+  readExternalUpdateHistory,
   RegistryHttpError
 } from '../dist/lib/external-updates.js';
 
@@ -42,11 +44,14 @@ try {
   assert.match(check.components[0].source_receipt.integrity[0], /^sha512-/);
   assert.match(check.components[1].source_receipt.integrity[0], /^sha256:/);
   assert.equal(check.components[2].source_receipt.revision, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
-  assert.match(check.components[2].source_revision.note, /plugin manifest version/);
+  assert.match(check.components[2].source_revision.note, /manifest at the official marketplace tag/);
+  assert.deepEqual(check.components[2].source_receipt.integrity.slice(1), ['plugin_tag:v0.9.0', `plugin_git_commit:${'2'.repeat(40)}`]);
+  assert.ok(fixture.fetches.some((url) => url.endsWith(`/${'2'.repeat(40)}/.claude-plugin/plugin.json`)));
   assert.equal(fixture.fetches.some((url) => url.includes('/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/')), true);
   assert.equal(fixture.fetches.some((url) => url.includes('/HEAD/')), false);
-  assert.ok(fixture.commands.some((item) => item.command === 'codex' && item.args.join(' ') === 'plugin list --json --marketplace gptaku-codex'));
+  assert.ok(fixture.commands.some((item) => item.command === 'codex' && item.args.join(' ') === 'plugin list --json --marketplace gptaku-plugins'));
   await checkDefaultCommandRunner();
+  await checkUpdateHistory();
 
   for (const scenario of ['metadata404', 'artifact404', 'network', 'auth', 'mismatch', 'untrusted', 'missingGitHead', 'invalidGitHead', 'revisionMismatch']) {
     const pendingFixture = createFixture();
@@ -275,7 +280,7 @@ try {
     component: 'insane-search'
   }, wrongSourceFixture.dependencies());
   assert.equal(wrongSourceApply.success, false);
-  assert.match(wrongSourceApply.receipts[0].error, /unexpected gptaku-codex marketplace source/);
+  assert.match(wrongSourceApply.receipts[0].error, /unexpected gptaku-plugins marketplace source/);
   assert.equal(wrongSourceFixture.commands.some((item) => item.args.includes('upgrade')), false);
 
   const movedRevisionFixture = createFixture();
@@ -287,7 +292,7 @@ try {
   assert.equal(movedRevisionApply.receipts[0].outcome, 'failed');
   assert.match(movedRevisionApply.receipts[0].error, /source changed between check and upgrade/);
   assert.equal(
-    movedRevisionFixture.commands.some((item) => item.args.join(' ') === 'plugin add insane-search-codex@gptaku-codex --json'),
+    movedRevisionFixture.commands.some((item) => item.args.join(' ') === 'plugin add insane-search@gptaku-plugins --json'),
     false,
     'a moved marketplace revision must block plugin add'
   );
@@ -300,7 +305,7 @@ try {
   assert.equal(dirtyMarketplaceApply.success, false);
   assert.match(dirtyMarketplaceApply.receipts[0].error, /working tree is dirty/);
   assert.equal(
-    dirtyMarketplaceFixture.commands.some((item) => item.args.join(' ') === 'plugin add insane-search-codex@gptaku-codex --json'),
+    dirtyMarketplaceFixture.commands.some((item) => item.args.join(' ') === 'plugin add insane-search@gptaku-plugins --json'),
     false,
     'a dirty marketplace must block plugin add'
   );
@@ -325,12 +330,88 @@ try {
     component: 'insane-search'
   }, manifestBytesFixture.dependencies());
   assert.equal(manifestBytesApply.success, false);
-  assert.match(manifestBytesApply.receipts[0].error, /manifest bytes do not match the checked Git commit/);
+  assert.match(manifestBytesApply.receipts[0].error, /marketplace catalog bytes do not match the checked Git commit/);
   assert.equal(
-    manifestBytesFixture.commands.some((item) => item.args.join(' ') === 'plugin add insane-search-codex@gptaku-codex --json'),
+    manifestBytesFixture.commands.some((item) => item.args.join(' ') === 'plugin add insane-search@gptaku-plugins --json'),
     false,
-    'locally changed manifest bytes must block plugin add even when status output is forged clean'
+    'locally changed catalog bytes must block plugin add even when status output is forged clean'
   );
+
+  for (const scenario of ['wrong_url', 'branch', 'duplicate_entry', 'wrong_manifest_version', 'ambiguous_tag', 'lightweight_tag']) {
+    const sourceFixture = createFixture();
+    const deps = sourceFixture.dependencies();
+    const fetch = deps.fetchJson;
+    deps.fetchJson = async (url) => {
+      const value = await fetch(url);
+      if (url.endsWith('/.agents/plugins/marketplace.json')) {
+        const [plugin] = value.plugins;
+        if (scenario === 'wrong_url') return { ...value, plugins: [{ ...plugin, source: { ...plugin.source, url: 'https://example.invalid/other.git' } }] };
+        if (scenario === 'branch') return { ...value, plugins: [{ ...plugin, source: { ...plugin.source, ref: 'main' } }] };
+        if (scenario === 'duplicate_entry') return { ...value, plugins: [plugin, plugin] };
+      }
+      if (scenario === 'wrong_manifest_version' && url.endsWith('/.claude-plugin/plugin.json')) {
+        return { ...value, version: '0.9.1' };
+      }
+      return value;
+    };
+    const run = deps.run;
+    deps.run = async (command, args) => {
+      const result = await run(command, args);
+      if (command === 'git' && args[1] === '--exit-code') {
+        if (scenario === 'ambiguous_tag') result.stdout += `${'3'.repeat(40)}\trefs/heads/v0.9.0\n`;
+        if (scenario === 'lightweight_tag') result.stdout = `${'2'.repeat(40)}\trefs/tags/v0.9.0\n`;
+      }
+      return result;
+    };
+    const observed = (await checkExternalUpdates('2.4.0', deps)).components[2];
+    assert.equal(observed.status, scenario === 'lightweight_tag' ? 'update_available' : 'check_failed', scenario);
+    assert.equal(sourceFixture.commands.some((item) => item.args.includes('upgrade') || item.args.includes('add')), false);
+  }
+
+  for (const phase of ['pre_add', 'post_add']) {
+    const movedTag = createFixture();
+    movedTag[phase === 'pre_add' ? 'pluginRevisionAfterUpgrade' : 'pluginRevisionAfterAdd'] = '3'.repeat(40);
+    const result = await applyExternalUpdates('2.4.0', { component: 'insane-search' }, movedTag.dependencies());
+    assert.equal(result.success, false);
+    assert.match(result.receipts[0].error, /plugin tag or commit changed since the check/);
+    assert.equal(movedTag.pluginAdded, phase === 'post_add');
+  }
+
+  const mismatchedInventory = createFixture();
+  mismatchedInventory.codexCatalogRef = 'v0.9.1';
+  const inventoryApply = await applyExternalUpdates('2.4.0', { component: 'insane-search' }, mismatchedInventory.dependencies());
+  assert.equal(inventoryApply.success, false);
+  assert.match(inventoryApply.receipts[0].error, /inventory does not resolve to the checked Insane Search tag/);
+  assert.equal(mismatchedInventory.pluginAdded, false);
+
+  const concurrentUpdate = createFixture();
+  const concurrentDeps = concurrentUpdate.dependencies();
+  const runConcurrent = concurrentDeps.run;
+  concurrentDeps.run = async (command, args) => {
+    if (command === 'codex' && args.includes('list') && args.includes('--available')) {
+      concurrentUpdate.installedInsane = '0.9.1';
+    }
+    return runConcurrent(command, args);
+  };
+  const concurrentApply = await applyExternalUpdates('2.4.0', { component: 'insane-search' }, concurrentDeps);
+  assert.equal(concurrentApply.success, false);
+  assert.equal(concurrentApply.receipts[0].installed_version, '0.9.1');
+  assert.equal(concurrentUpdate.pluginAdded, false, 'a concurrent newer install must not be downgraded');
+
+  for (const validMarker of [true, false]) {
+    const markerFixture = createFixture();
+    markerFixture.marketplaceStatus = '?? .codex-marketplace-install.json\n';
+    markerFixture.installedInsane = '';
+    writeFileSync(join(markerFixture.marketplaceRoot, '.codex-marketplace-install.json'), JSON.stringify({
+      source_type: 'git',
+      source: markerFixture.marketplaceSource,
+      revision: (validMarker ? 'b' : 'e').repeat(40)
+    }));
+    const result = await applyExternalUpdates('2.4.0', { component: 'insane-search' }, markerFixture.dependencies());
+    assert.equal(result.success, validMarker);
+    assert.equal(markerFixture.pluginAdded, validMarker);
+    if (!validMarker) assert.match(result.receipts[0].error, /install marker does not match/);
+  }
 
   const failedVenvFixture = createFixture();
   failedVenvFixture.venvFails = true;
@@ -658,11 +739,11 @@ async function checkDefaultCommandRunner() {
         const target = command === 'codex' && args[0] === 'plugin' && args[1] === 'list';
         if (target) {
           pluginQueries.push([...args]);
-          assert.deepEqual(args, ['plugin', 'list', '--json', '--marketplace', 'gptaku-codex']);
+          assert.deepEqual(args, ['plugin', 'list', '--json', '--marketplace', 'gptaku-plugins']);
         }
         if (target && scenario === 'throw') throw new Error('fixture spawn failed; token=fixture-secret');
         if (target && scenario.startsWith('real_')) {
-          const output = JSON.stringify({ installed: [{ pluginId: 'insane-search-codex@gptaku-codex', version: '0.8.2' }] });
+          const output = JSON.stringify({ installed: [{ pluginId: 'insane-search@gptaku-plugins', version: '0.8.2' }] });
           const program = scenario === 'real_slow' ? `setTimeout(() => process.stdout.write(${JSON.stringify(output)}), 80)`
             : `process.on('SIGTERM', () => { ${scenario === 'real_timeout_zero' ? 'process.exit(0);' : ''} }); process.stdout.write(${JSON.stringify(output)}); setInterval(() => {}, 1000);`;
           const child = originalSpawn(process.execPath, ['-e', program], options);
@@ -709,7 +790,7 @@ async function checkDefaultCommandRunner() {
       syncBuiltinESMExports();
       const result = await checkExternalUpdates('2.4.0', deps);
       const plugin = result.components.find((item) => item.component === 'insane-search');
-      assert.deepEqual(pluginQueries, [['plugin', 'list', '--json', '--marketplace', 'gptaku-codex']], 'never fall back to a broad plugin inventory');
+      assert.deepEqual(pluginQueries, [['plugin', 'list', '--json', '--marketplace', 'gptaku-plugins']], 'never fall back to a broad plugin inventory');
       assert.equal(metadataCompleted, true, scenario);
       assert.equal(result.components[0].status, 'update_available', scenario);
       assert.equal(result.components[1].status, 'update_available', scenario);
@@ -742,6 +823,66 @@ async function checkDefaultCommandRunner() {
   }
 }
 
+async function checkUpdateHistory() {
+  const fixture = createFixture();
+  let clock = Date.parse('2026-07-27T02:00:00.000Z');
+  const deps = { ...fixture.dependencies(), now: () => new Date(clock++) };
+  const receiptDir = deps.paths.receiptDir;
+  const empty = await readExternalUpdateHistory('2.4.0', deps);
+  assert.equal(empty.receipt_status, 'missing');
+  assert.equal(empty.truth_status, 'verified');
+  assert.ok(empty.components.every((item) => item.latest_attempt === null && item.last_confirmed_install === null));
+  assert.deepEqual(empty.components.map((item) => item.observed_version), ['2.4.0', '0.4.11', '0.8.2']);
+  assert.equal(existsSync(receiptDir), false, 'history must not create the receipt directory');
+  assert.equal(fixture.fetches.length, 0);
+
+  const selection = { component: 'scrapling' };
+  const updated = await applyExternalUpdates('2.4.0', selection, deps);
+  assert.equal(updated.success, true);
+  const recheck = await applyExternalUpdates('2.4.0', selection, deps);
+  assert.equal(recheck.receipts[0].outcome, 'up_to_date');
+  const beforeFailure = await readExternalUpdateHistory('2.4.0', deps);
+  const current = beforeFailure.components.find((item) => item.component === 'scrapling');
+  assert.equal(current.latest_attempt.outcome, 'up_to_date');
+  assert.equal(current.last_confirmed_install.installed_version, '0.4.12');
+  assert.equal(current.rollback_target, updated.receipts[0].rollback_hint.previous_target);
+
+  const failed = await applyExternalUpdates('2.4.0', selection, {
+    ...deps, fetchJson: async () => { throw new Error('upstream unavailable'); }
+  });
+  assert.equal(failed.receipts[0].outcome, 'failed');
+  const malformed = join(receiptDir, '20260727t030000000z-scrapling-bbbbbbbb.json');
+  writeFileSync(malformed, '{bad JSON');
+  symlinkSync(updated.receipts[0].receipt_path, join(receiptDir, '20260727t030000001z-scrapling-cccccccc.json'));
+  writeFileSync(join(receiptDir, '20260727t030000002z-scrapling-dddddddd.json.tmp'), '{temporary');
+  const files = readdirSync(receiptDir);
+  const commandCount = fixture.commands.length;
+  const fetchCount = fixture.fetches.length;
+  fixture.installedInsane = '';
+  const afterFailure = await readExternalUpdateHistory('2.4.0', deps);
+  const result = afterFailure.components.find((item) => item.component === 'scrapling');
+  assert.equal(afterFailure.schema, 'yam.external-update-history.v1');
+  assert.equal(afterFailure.truth_status, 'partial');
+  assert.equal(afterFailure.skipped_receipts, 2);
+  assert.equal(afterFailure.components.find((item) => item.component === 'insane-search').observation_status, 'not_installed');
+  assert.equal(result.latest_attempt.outcome, 'failed');
+  assert.equal(result.observed_version, '0.4.12');
+  assert.deepEqual(result.last_confirmed_install, current.last_confirmed_install);
+  assert.equal(result.rollback_target, current.rollback_target);
+  assert.deepEqual(readdirSync(receiptDir), files);
+  assert.equal(fixture.fetches.length, fetchCount, 'history must not query update sources');
+  assert.deepEqual(fixture.commands.slice(commandCount).map((item) => item.args.join(' ')).sort(), [
+    '--version', 'plugin list --json --marketplace gptaku-plugins'
+  ]);
+
+  const unavailable = await readExternalUpdateHistory('2.4.0', {
+    ...deps, paths: { ...deps.paths, receiptDir: malformed }, run: async () => fail()
+  });
+  assert.equal(unavailable.receipt_status, 'unavailable');
+  assert.equal(unavailable.truth_status, 'partial');
+  assert.equal(unavailable.components.find((item) => item.component === 'scrapling').observation_status, 'unavailable');
+}
+
 function createFixture(options = {}) {
   const root = mkdtempSync(join(tmpdir(), 'yam-external-updates-'));
   roots.push(root);
@@ -750,7 +891,7 @@ function createFixture(options = {}) {
   const scraplingBin = join(home, '.homebrew', 'bin', 'scrapling');
   const stateDir = join(root, 'state');
   const receiptDir = join(stateDir, 'receipts');
-  const marketplaceRoot = join(home, '.codex', '.tmp', 'marketplaces', 'gptaku-codex');
+  const marketplaceRoot = join(home, '.codex', '.tmp', 'marketplaces', 'gptaku-plugins');
   const npmPrefix = join(home, '.nvm', 'versions', 'node', 'v24.15.0');
   const npmGlobalRoot = join(npmPrefix, 'lib', 'node_modules');
   const yamPackageRoot = join(npmGlobalRoot, 'yam-flow');
@@ -766,9 +907,14 @@ function createFixture(options = {}) {
   mkdirSync(dirname(oldExecutable), { recursive: true });
   mkdirSync(dirname(scraplingBin), { recursive: true });
   mkdirSync(marketplaceRoot, { recursive: true });
-  const marketplaceManifest = join(marketplaceRoot, 'plugins', 'insane-search-codex', '.codex-plugin', 'plugin.json');
+  const marketplaceManifest = join(marketplaceRoot, '.agents', 'plugins', 'marketplace.json');
+  const pluginSource = 'https://github.com/fivetaku/insane-search.git';
+  const catalog = { name: 'gptaku-plugins', plugins: [
+    { name: 'insane-search', source: { source: 'url', url: pluginSource, ref: `v${insaneLatest}` } }
+  ] };
+  const catalogBytes = `${JSON.stringify(catalog)}\n`;
   mkdirSync(dirname(marketplaceManifest), { recursive: true });
-  writeFileSync(marketplaceManifest, `${JSON.stringify({ version: insaneLatest })}\n`);
+  writeFileSync(marketplaceManifest, catalogBytes);
   writeFileSync(oldExecutable, '#!/bin/sh\n');
   writeFileSync(join(oldEnvironment, '.yam-scrapling-install.json'), `${JSON.stringify({
     schema: 'yam.scrapling-install.v1',
@@ -842,9 +988,13 @@ function createFixture(options = {}) {
     marketplaceRevisionAfterUpgrade: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
     marketplaceRevisionAfterAdd: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
     dirtyMarketplace: false,
+    marketplaceStatus: '',
+    pluginRevisionAfterUpgrade: '2'.repeat(40),
+    pluginRevisionAfterAdd: '2'.repeat(40),
+    codexCatalogRef: `v${insaneLatest}`,
     pluginAdded: false,
     pluginListFailsAfterUpgrade: false,
-    marketplaceSource: 'https://github.com/fivetaku/gptaku-plugins-codex.git',
+    marketplaceSource: 'https://github.com/fivetaku/gptaku_plugins.git',
     scraplingLatest: options.scraplingLatest || '0.4.12',
     insaneLatest,
     yamLatest: options.yamLatest || '2.5.0',
@@ -886,7 +1036,8 @@ function createFixture(options = {}) {
               digests: { sha256: 'd'.repeat(64) }
             }]
           };
-          if (url.includes('raw.githubusercontent.com')) return { version: fixture.insaneLatest };
+          if (url.endsWith('/.agents/plugins/marketplace.json')) return catalog;
+          if (url.endsWith('/.claude-plugin/plugin.json')) return { name: 'insane-search', version: fixture.insaneLatest };
           throw new Error(`unexpected fixture URL: ${url}`);
         },
         probeArtifact: async (url) => {
@@ -899,7 +1050,13 @@ function createFixture(options = {}) {
     async run(command, args) {
       fixture.commands.push({ command, args: [...args] });
       if (command === 'git' && args[0] === 'ls-remote') {
-        return ok('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\tHEAD\n');
+        if (args[1] === 'https://github.com/fivetaku/gptaku_plugins.git') {
+          return ok('bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\tHEAD\n');
+        }
+        assert.equal(args[2], pluginSource);
+        const tag = `refs/tags/v${fixture.insaneLatest}`;
+        assert.deepEqual(args.slice(3), [tag, `${tag}^{}`, `refs/heads/v${fixture.insaneLatest}`]);
+        return ok(`${'1'.repeat(40)}\t${tag}\n${fixture.pluginAdded ? fixture.pluginRevisionAfterAdd : fixture.marketplaceUpgraded ? fixture.pluginRevisionAfterUpgrade : '2'.repeat(40)}\t${tag}^{}\n`);
       }
       if (command === 'git' && args[0] === '-C') {
         if (args[2] === 'rev-parse') {
@@ -910,16 +1067,16 @@ function createFixture(options = {}) {
               : 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'}\n`);
         }
         if (args[2] === 'status') {
-          return ok(fixture.dirtyMarketplace ? ' M plugins/insane-search-codex/.codex-plugin/plugin.json\n' : '');
+          return ok(fixture.dirtyMarketplace ? ' M .agents/plugins/marketplace.json\n' : fixture.marketplaceStatus);
         }
-        if (args[2] === 'ls-files') return ok('plugins/insane-search-codex/.codex-plugin/plugin.json\n');
-        if (args[2] === 'show') return ok(`${JSON.stringify({ version: fixture.insaneLatest })}\n`);
+        if (args[2] === 'ls-files') return ok('.agents/plugins/marketplace.json\n');
+        if (args[2] === 'show') return ok(catalogBytes);
         return fail(`unexpected fixture git command: ${args.join(' ')}\n`);
       }
       if (command === 'codex' && args.join(' ') === 'plugin marketplace list --json') {
         return ok(JSON.stringify({
           marketplaces: [{
-            name: 'gptaku-codex',
+            name: 'gptaku-plugins',
             root: marketplaceRoot,
             marketplaceSource: {
               sourceType: 'git',
@@ -928,22 +1085,26 @@ function createFixture(options = {}) {
           }]
         }));
       }
-      if (command === 'codex' && args.join(' ') === 'plugin list --json --marketplace gptaku-codex') {
+      if (command === 'codex' && ['plugin list --json --marketplace gptaku-plugins',
+        'plugin list --json --marketplace gptaku-plugins --available'].includes(args.join(' '))) {
         if (fixture.pluginListFailsAfterUpgrade && fixture.marketplaceUpgraded) {
           return fail('plugin state unavailable\n');
         }
+        const entry = {
+          pluginId: 'insane-search@gptaku-plugins',
+          version: fixture.installedInsane,
+          source: { source: 'git', url: pluginSource, ref: fixture.codexCatalogRef }
+        };
         return ok(JSON.stringify({
-          installed: [{
-            pluginId: 'insane-search-codex@gptaku-codex',
-            version: fixture.installedInsane
-          }]
+          installed: fixture.installedInsane ? [entry] : [],
+          ...(args.includes('--available') ? { available: fixture.installedInsane ? [] : [entry] } : {})
         }));
       }
-      if (command === 'codex' && args.join(' ') === 'plugin marketplace upgrade gptaku-codex --json') {
+      if (command === 'codex' && args.join(' ') === 'plugin marketplace upgrade gptaku-plugins --json') {
         fixture.marketplaceUpgraded = true;
         return ok('{"upgraded":true}\n');
       }
-      if (command === 'codex' && args.join(' ') === 'plugin add insane-search-codex@gptaku-codex --json') {
+      if (command === 'codex' && args.join(' ') === 'plugin add insane-search@gptaku-plugins --json') {
         if (fixture.addFails) return fail('already installed; token=fixture-secret; no safe in-place update\n');
         fixture.pluginAdded = true;
         fixture.installedInsane = fixture.insaneLatest;

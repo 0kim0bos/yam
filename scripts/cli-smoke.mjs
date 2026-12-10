@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,8 +33,8 @@ try {
   verifyDetectionRecommendationContract(bin, prefix, env);
   verifyInstructionDuplicationContract(bin, prefix, env);
   execFileSync(bin, ['verify'], { stdio: 'ignore' });
-  execFileSync(bin, ['doctor'], { stdio: 'ignore' });
-  execFileSync(bin, ['doctor', '--json'], { stdio: 'ignore' });
+  verifyDoctorScope(bin, prefix, env);
+  verifyUpdateHistory(prefix, env, packageJson.name);
   execFileSync(bin, ['list'], { stdio: 'ignore' });
   const oversizedSafetySentinel = 'general-stdin-secret-sentinel';
   const oversizedSafety = spawnFailureTextWithInput(
@@ -541,6 +541,7 @@ function verifyHelpContract(bin, prefix, baseEnv) {
     ['mission', 'receipt', '--out', missionOut],
     ['mission', 'gate', '--out', missionOut],
     ['update', 'check'],
+    ['update', 'history'],
     ['update', 'apply', '--all'],
     ['benchmark', 'report'],
     ['release', 'report'],
@@ -560,6 +561,60 @@ function verifyHelpContract(bin, prefix, baseEnv) {
     for (const command of nestedCommands) runHelp([...command, flag]);
   }
   assert(snapshotTree(helpRoot) === before, 'comprehensive help contract mutated isolated state');
+}
+
+function verifyDoctorScope(bin, prefix, env) {
+  const home = join(prefix, 'doctor-scope-home');
+  mkdirSync(home);
+  const doctor = (args) => spawnSync(bin, ['doctor', ...args], {
+    env: { ...env, HOME: home, USERPROFILE: home }, encoding: 'utf8'
+  });
+  for (const healthy of [true, false]) {
+    if (!healthy) mkdirSync(join(home, '.codex', 'automations', 'yam'), { recursive: true });
+    const human = doctor([]);
+    const json = doctor(['--json']);
+    const expectedStatus = healthy ? 0 : 1;
+    assert(human.status === expectedStatus && json.status === expectedStatus, 'Doctor must retain exit status in both formats');
+    const report = JSON.parse(json.stdout);
+    assert(report.schema === 'yam.doctor.v1' && report.ok === healthy, 'Doctor must retain its v1 result');
+    assert(report.scope.checked.includes('package structure and metadata via yam verify'), 'Doctor should report executed verification');
+    assert(report.scope.notChecked.includes('security audit'), 'Doctor should disclose the audit limit');
+    assert(human.stdout.includes('Checks run') && human.stdout.includes('Checks outside this report'), 'human Doctor should show scope');
+    if (!healthy) {
+      assert(report.issues.includes('unexpected yam automation') && report.nextActions.length, 'Doctor must retain issues and next actions');
+    }
+  }
+}
+
+function verifyUpdateHistory(prefix, env, packageName) {
+  const receiptDir = join(prefix, 'update-history');
+  mkdirSync(receiptDir);
+  const receiptFile = '20260727t020000001z-scrapling-aabbccdd.json';
+  writeFileSync(join(receiptDir, receiptFile), JSON.stringify({
+    schema: 'yam.external-update-receipt.v1',
+    generated_at: '2026-07-27T02:00:00.000Z',
+    component: 'scrapling',
+    outcome: 'updated',
+    requested_version: '0.5.3',
+    installed_version: '0.5.3',
+    rollback_hint: { previous_target: 'retained-scrapling' },
+    truth_status: 'verified'
+  }));
+  const history = (...args) => spawnSync(process.execPath, [
+    join(prefix, 'node_modules', packageName, 'dist', 'bin', 'yam.js'), 'update', 'history', ...args
+  ], {
+    env: { ...env, PATH: receiptDir, YAM_SCRAPLING_BIN: join(receiptDir, 'missing-scrapling'), YAM_UPDATE_RECEIPT_DIR: receiptDir },
+    encoding: 'utf8'
+  });
+  const json = history('--json');
+  const human = history();
+  assert(json.status === 1 && human.status === 1, 'unavailable version probes should yield a partial report');
+  const report = JSON.parse(json.stdout);
+  assert(report.schema === 'yam.external-update-history.v1' && report.truth_status === 'partial', 'history should return partial JSON');
+  const scrapling = report.components.find((item) => item.component === 'scrapling');
+  assert(scrapling.observed_version === null, 'history should not infer the observed version from a receipt');
+  assert(scrapling.last_confirmed_install?.receipt_file === receiptFile, 'history should still find the prior install');
+  assert(human.stdout.includes('Last confirmed install: 0.5.3') && human.stdout.includes('Recorded rollback target: retained-scrapling'), 'human history should show install and rollback details');
 }
 
 function verifyOwnershipCliContract(bin, prefix, baseEnv) {
