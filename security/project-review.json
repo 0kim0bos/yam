@@ -1,7 +1,7 @@
 {
   "schema": "yam.project-security-review.v1",
-  "reviewer": "Codex Deep engineering review for yam-flow 2.8.14",
-  "reviewed_at": "2026-12-10T00:35:41.465Z",
+  "reviewer": "yam Study Note scope fallback engineering review; independent Security check and Study Note retained",
+  "reviewed_at": "2026-12-15T23:43:06.775396+00:00",
   "source_inventory": [
     ".github/workflows/release.yml",
     ".github/workflows/security-check.yml",
@@ -83,7 +83,7 @@
     "scripts/check-release-ref.mjs": "sha256:e21e208562d9a7f5d65a91107886370c31958fa5ca2225255a883720e005d039",
     "scripts/check-skill-content.mjs": "sha256:fa615c9c8afb8e6df3a0330dc5898d82e96d68c4495bd844ade01439ffcaf92c",
     "scripts/check-workflow-pins.mjs": "sha256:06a4864a9af4acb8014a53d94419be8cc6fa0ed3d5a7ed41ae1e444ba099ba01",
-    "scripts/cli-smoke.mjs": "sha256:407cdaffd20ca941d094b0f6d51e9040b6f245b57816003f4d03602c0f16466b",
+    "scripts/cli-smoke.mjs": "sha256:0f431ed06ea64643721aade96af6d66b45dc85ab8606ff555f4435790339abe5",
     "scripts/design-production-smoke.mjs": "sha256:292b332394658e695f6833068b084e7c29ac7452581f65bffd0737212a21c664",
     "scripts/external-updates-smoke.mjs": "sha256:133cfb33f45d80035cbb8e1fc510e193ac787d9732c709b964af70f69548dc7b",
     "scripts/hook-latency-smoke.mjs": "sha256:deced88307ed3e003e13de183c5ac4e1ba023164385bbd1e47cfa6bf6bdf5362",
@@ -110,10 +110,10 @@
     "scripts/security-integration-smoke.mjs": "sha256:3e4732cbe5b23a8f2c3402cf3bfb9fc16589ef906392e3383865b65ceeb206c4",
     "scripts/skill-content-smoke.mjs": "sha256:c58af76f0d33a9a5189ed2788b42976805e170b614a4af65d3f8753621c18f79",
     "scripts/status.sh": "sha256:b9289d3444db3361e5275c13bbd5f4d1fa551491c84b62a0c470b7991d36f86f",
-    "scripts/study-note-turn-smoke.mjs": "sha256:c12c1033c67dabf6ffaae0489129eab11412cfe705d38148dd9a462fae3826ea",
+    "scripts/study-note-turn-smoke.mjs": "sha256:2af1680a8601b8ac7a79d52e9a5be8d1a6b98d1bdd49e9782f5a6100919012aa",
     "scripts/trust-adoptions-smoke.mjs": "sha256:4b943b4bf23a8a39ddc35949d42376741a7dda99d0a6df859db95e9f4bd98612",
     "scripts/uninstall.sh": "sha256:c2764a7de990573c913b217198efe73425b4d9ff0db8beddd4c822e763c4213c",
-    "src/bin/yam.ts": "sha256:0125bf421f1a2c5b552d75132d0f525f5cc2452207b83fdb9d33ebed4bcdcfff",
+    "src/bin/yam.ts": "sha256:17811840c0ffe9c73e6cc760dfe1a0c97c0291778f1222cc022be0d8655f60f2",
     "src/lib/benchmark-promotion.ts": "sha256:5be7d5eb5e8dfa3654f8176ceb8098565ee6fdf534e87c5cd8e9b028931a7d3d",
     "src/lib/bounded-input.ts": "sha256:65d207a8f5503c10a1cc8b4007a297fdfdd1a51243bbffe584b53eeb64c2931c",
     "src/lib/design-production.ts": "sha256:46314fbb041e4e10f151f84556fb3b5510a00a0d82b4ef173c574e8e835cd79a",
@@ -130,7 +130,7 @@
     "src/lib/security-integration.ts": "sha256:abbf601c1f1299a37a372ef57f0ea316292eaef487fa36c27ef2a39a2cc0fe2e",
     "src/lib/skill-installation.ts": "sha256:eb9a9cf45c7271d8333f2aab9b7cb90c219ee826d8b89ac6e782926ccbd2d00e",
     "src/lib/stable-order.ts": "sha256:67ae3f0d2f6fd4b4d29a0dd0f1b30fcc0189828d1f9baae192a50e0f52fdbddd",
-    "src/lib/study-note-scope.ts": "sha256:bc19dbc388d2eddf633ddccbe9671aa67375acb8e97995af5105afafbc74a356",
+    "src/lib/study-note-scope.ts": "sha256:f88e1988611d2cedfec860435467a0139bde91c54398acd7ecfdde640c49e0eb",
     "src/lib/trust-kernel.ts": "sha256:e77aec96c0d6e0ca3fa649f34c1b86c4bd070433886530f6295c911a15675ae2",
     "src/lib/ueye-artifacts.ts": "sha256:d802e5bedc32899f162f22e2fca4d7975e8ee8cd4678f1350248365d24009b9d",
     "src/lib/verification-closure.ts": "sha256:a9263005c5277fd7ec40d0ed94e4258278e8c2bd6cbc885adf29940b051a14d7",
@@ -191,6 +191,7 @@
     "Reviewed 2.8.13 metadata and ordered demand gates: package, root lock fields and manifest are synchronized; dependency graph, security policy, required checks and workflows remain unchanged. User authorized backup and exact reviewed local/remote hash refresh, commit and push on current main only; no branch/PR, protection change, global installation or npm publication is included.",
     "Reviewed Insane Search catalog migration: the official catalog commit binds a single stable plugin tag and plugin commit. Before and after plugin addition, the checked catalog and tag are revalidated. Unexpected refs, catalog drift, and unexpected Codex inventory source are rejected. The locally installed plugin version is observed separately from yam-managed update receipts.",
     "Reviewed read-only history and Doctor scope: bounded regular-file receipt reads, component and outcome validation, no follow of receipt symlinks on supported platforms, and retention of prior successes across no-ops and failures. Receipts are local observations and do not authenticate the same OS user or prove rollback availability. Doctor adds scope without changing its exit semantics.",
-    "Reviewed 2.8.14 metadata: application package, lock root and yam manifest versions move together. Dependency graph, policy and workflow sources were unchanged. Scrapling 0.5.3 remains a separate local installation. Administrator approval of the candidate review digest is a separate action."
+    "Reviewed 2.8.14 metadata: application package, lock root and yam manifest versions move together. Dependency graph, policy and workflow sources were unchanged. Scrapling 0.5.3 remains a separate local installation. Administrator approval of the candidate review digest is a separate action.",
+    "Reviewed sessionless hook fallback: when Codex omits session metadata, bounded Git status is read directly and filtered by the existing scope policy. The fallback reports an advisory context and does not create persistent baseline state. Existing session baseline, symlink, path, size, and stale-state checks remain enforced. Focused Study Note and CLI smoke tests cover the new path."
   ]
 }

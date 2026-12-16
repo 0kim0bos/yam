@@ -88,6 +88,20 @@ function selected(name: string, config: Policy) {
     && !/\.tgz$/.test(name);
 }
 
+function changedFiles(root: string, config: Policy) {
+  const rows = git(root, ['status', '--short', '-z', '--untracked-files=all']).split('\0');
+  const files: string[] = [];
+  for (let index = 0; index < rows.length; index++) {
+    const row = rows[index];
+    if (!row) continue;
+    const status = row.slice(0, 2);
+    const name = row.slice(3);
+    if (/[RC]/.test(status)) index++;
+    if (name && selected(name, config)) files.push(name);
+  }
+  return [...new Set(files)];
+}
+
 function statePath(root: string, session: string) {
   const dir = path.join(os.tmpdir(), `yam-study-note-${process.getuid?.() ?? 'user'}`);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -101,8 +115,23 @@ function statePath(root: string, session: string) {
 export function studyNoteTurnScope(input: any, cwd: string, begin = false) {
   try {
     const session = String(input.session_id || input.sessionId || input.thread_id || '');
-    const turn = String(input.turn_id || input.turnId || '');
-    if (!session || session.length > 512 || turn.length > 512) throw new Error('session_unavailable');
+    let turn = String(input.turn_id || input.turnId || '');
+    // Some hosts invoke a hook without session metadata. Git status is still
+    // reliable for the current repository, so use a direct one-turn scope
+    // instead of turning a normal hook call into a persistent warning.
+    if (!session || session.length > 512) {
+      const current = snapshot(cwd);
+      const config = policy(current.root);
+      return {
+        available: true,
+        files: begin ? [] : changedFiles(current.root, config),
+        source: 'git_fallback',
+        mode: 'advisory',
+        reason: 'hook session metadata unavailable; current Git scope inspected directly'
+      };
+    }
+    if (!turn) turn = '__hook__';
+    if (turn.length > 512) throw new Error('session_unavailable');
     const current = snapshot(cwd);
     const config = policy(current.root);
     const target = statePath(current.root, session);
