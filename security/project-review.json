@@ -1,7 +1,7 @@
 {
   "schema": "yam.project-security-review.v1",
-  "reviewer": "yam Study Note scope fallback engineering review; independent Security check and Study Note retained",
-  "reviewed_at": "2026-12-15T23:43:06.775396+00:00",
+  "reviewer": "yam release metadata engineering review for yam-flow 2.8.15; sessionless Study Note fallback reviewed separately; independent Security check retained",
+  "reviewed_at": "2026-12-16T23:36:23.000Z",
   "source_inventory": [
     ".github/workflows/release.yml",
     ".github/workflows/security-check.yml",
@@ -73,8 +73,8 @@
     ".github/workflows/release.yml": "sha256:f2962b7add85307c11c50cc2347af1f8586f76dbefc49dc418c21fb9572ba683",
     ".github/workflows/security-check.yml": "sha256:0d0ccff635d6b94e866a1e3024495def6ca3614312dd428a8f7ba1d2d44098cb",
     ".github/workflows/supply-chain.yml": "sha256:295cc35476ac423841962d41f9ae663c870709dfb7824ff9597c63763f62669b",
-    "package-lock.json": "sha256:aed740fe9387c4b3a8ccc75ba970cdca9d8c2d4a027fc4029d474663c5313caa",
-    "package.json": "sha256:67308dfb6a3571bed09acb7ee4666fab2070e24e4b791b968f8aa7cde25ad4e1",
+    "package-lock.json": "sha256:7ea5b29e7de2398cb7eb5a8e84d506f47da3274dce7d90634cb2bc222666e783",
+    "package.json": "sha256:2321fac5ceeb2a099d3441730a63c2060c273c123f84e76b8b39f95bd4d048e0",
     "scripts/check-dist-freshness.mjs": "sha256:0615ed2dbe97fd2a2cc21dc0937c8fe65a1031226923e3456ef61cf60caee0ce",
     "scripts/check-forbidden-names.mjs": "sha256:f67187ce0efcb86108cf064116bc5db443ec70f335ab9968d00e308151d3f977",
     "scripts/check-package-boundary.mjs": "sha256:ac082b2117b661f8a1dfe10b417f46fd7f138b34912a707c202b5578bb556b51",
@@ -192,6 +192,7 @@
     "Reviewed Insane Search catalog migration: the official catalog commit binds a single stable plugin tag and plugin commit. Before and after plugin addition, the checked catalog and tag are revalidated. Unexpected refs, catalog drift, and unexpected Codex inventory source are rejected. The locally installed plugin version is observed separately from yam-managed update receipts.",
     "Reviewed read-only history and Doctor scope: bounded regular-file receipt reads, component and outcome validation, no follow of receipt symlinks on supported platforms, and retention of prior successes across no-ops and failures. Receipts are local observations and do not authenticate the same OS user or prove rollback availability. Doctor adds scope without changing its exit semantics.",
     "Reviewed 2.8.14 metadata: application package, lock root and yam manifest versions move together. Dependency graph, policy and workflow sources were unchanged. Scrapling 0.5.3 remains a separate local installation. Administrator approval of the candidate review digest is a separate action.",
-    "Reviewed sessionless hook fallback: when Codex omits session metadata, bounded Git status is read directly and filtered by the existing scope policy. The fallback reports an advisory context and does not create persistent baseline state. Existing session baseline, symlink, path, size, and stale-state checks remain enforced. Focused Study Note and CLI smoke tests cover the new path."
+    "Reviewed sessionless hook fallback: when Codex omits session metadata, bounded Git status is read directly and filtered by the existing scope policy. The fallback reports an advisory context and does not create persistent baseline state. Existing session baseline, symlink, path, size, and stale-state checks remain enforced. Focused Study Note and CLI smoke tests cover the new path.",
+    "Reviewed 2.8.15 metadata: application package, lock root and yam manifest versions move together after the sessionless Study Note fallback. Dependency graph, policy and workflow sources were unchanged. Administrator approval of the candidate review digest is a separate action."
   ]
 }
