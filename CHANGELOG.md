@@ -2,6 +2,16 @@
 
 All notable changes to yam-flow are documented here.
 
+## 2.8.15
+
+### Fixed
+
+- Read the Git changed-file scope directly when a Study Note hook runs without session metadata. Sessionless hooks now inspect actual changed files in advisory mode instead of reporting an unavailable turn scope.
+
+### Verification
+
+- Added regression coverage for the sessionless hook path. Release check, including type check, build, packaged CLI, Study Note turn smoke, and the project security gate, passes; session-based baseline behavior is unchanged.
+
 ## 2.8.14
 
 ### Added
