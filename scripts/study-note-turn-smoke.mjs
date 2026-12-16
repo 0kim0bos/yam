@@ -87,7 +87,9 @@ try {
   writeFileSync(join(dir, '.yam/mission/reviewer.log'), 'include wins');
   assert.deepEqual(scope().files, ['.yam/mission/reviewer.log']);
   assert.equal(studyNoteTurnScope({ session_id, turn_id: 'other' }, dir).available, false);
-  assert.equal(studyNoteTurnScope({}, dir).available, false);
+  const fallbackScope = studyNoteTurnScope({}, dir);
+  assert.equal(fallbackScope.available, true);
+  assert.equal(fallbackScope.source, 'git_fallback');
   // Stage and commit must not hide edits made after the baseline.
   hook('UserPromptSubmit');
   writeFileSync(join(dir, 'app.ts'), 'staged change');
@@ -109,7 +111,9 @@ try {
   rmSync(stateFile);
   symlinkSync(join(dir, 'protected.txt'), stateFile);
   writeFileSync(join(dir, 'protected.txt'), 'preserve');
-  assert.equal(studyNoteTurnScope({ session_id }, dir, true).available, false);
+  const fallbackBegin = studyNoteTurnScope({}, dir, true);
+  assert.equal(fallbackBegin.available, true);
+  assert.equal(fallbackBegin.source, 'git_fallback');
   assert.equal(readFileSync(join(dir, 'protected.txt'), 'utf8'), 'preserve');
   console.log('study-note-turn-smoke: ok (dirty re-edit, advisory/strict, large generated audit records, executable/config visibility, generated/include, commit/rename/delete, missing/stale/corrupt baseline, symlink safety)');
 } finally {

@@ -2578,6 +2578,7 @@ async function buildStudyNoteStopOutput(input: AnyRecord = {}, cwd = process.cwd
 async function buildStudyNoteTurnContext(input: AnyRecord, cwd: string) {
   const scope = studyNoteTurnScope(input, cwd, true);
   if (!scope.available) return `yam Study Note: turn scope is unavailable (${scope.reason}); do not treat this as a clean project. Inspect changed artifacts manually. Report actual verification and its limitations honestly.`;
+  if (scope.source === 'git_fallback') return 'yam Study Note: Git scope read directly because hook session metadata was unavailable. Include a concise Study Note followed by Next step when product artifacts changed. Report actual verification and its limitations honestly.';
   return `yam Study Note turn baseline saved (hash-only). Mode: ${scope.mode}. Only changes since this prompt count; known generated logs, mission/security receipts and screenshots are excluded unless explicitly included. Include a concise Study Note followed by Next step when product artifacts change. ${scope.mode === 'strict' ? 'Risk work uses the detailed report contract and one correction pass.' : 'Ordinary work is advisory: a short explanation, verification/limits and remaining work (or none) suffice.'}`;
 }
 

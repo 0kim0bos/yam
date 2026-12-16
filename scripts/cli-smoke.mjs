@@ -139,7 +139,7 @@ ${completeStudyNote.split('## Next step\n')[0]}## Next step
   assert(toolsDoctor.contextPressure?.schema === 'yam.context-pressure.v1', 'tools doctor missing contextPressure');
   assert(toolsDoctor.realProbe?.schema === 'yam.real-probe.v1', 'tools doctor missing realProbe');
   const hookRunStudyNote = JSON.parse(execFileSync(bin, ['hook', 'run', 'study-note'], { input: JSON.stringify({ cwd: root, hook_event_name: 'UserPromptSubmit' }), encoding: 'utf8' }));
-  assert(hookRunStudyNote.hookSpecificOutput?.additionalContext?.includes('scope is unavailable'), 'without a session the hook should request manual scope inspection');
+  assert(hookRunStudyNote.hookSpecificOutput?.additionalContext?.includes('Git scope read directly'), 'without a session the hook should inspect the current Git scope directly');
   const hookProject = join(prefix, 'hook-project');
   const hookConfigDir = join(hookProject, '.codex');
   const hookConfigFile = join(hookConfigDir, 'hooks.json');
